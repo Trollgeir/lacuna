@@ -32,8 +32,8 @@
   },
   "devDependencies": {
     "@opencode/theme": "^2.2.0",
-    "@opentui/core": "^0.8.0",
-    "@opentui/solid": "^0.8.0",
+    "@opentui/core": "^0.9.4",
+    "@opentui/solid": "^0.9.4",
     "@types/node": "^24.0.0",
     "solid-js": "^1.9.12",
     "typescript": "^5.9.0"
