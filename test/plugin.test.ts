@@ -586,12 +586,10 @@ test("projection and archive forks preserve host prototypes, hook metadata and b
   const main = await harness.hook("context", incoming)
   assert.deepEqual(main.messages.map((message) => message.constructor), incoming.map((message) => message.constructor))
   assert.deepEqual(main.messages.map((message) => (message as Message & { metadata?: unknown }).metadata), metadata)
-  const media = Message.make({ role: "user", content: [
-    { type: "media", media: new HostAsset({
-      source: { type: "bytes", mediaType: "image/png", data: new Uint8Array([1, 2, 3]) },
-      providerMetadata: { openai: { marker: "media-metadata" } },
-    }) },
-  ] })
+  const asset = new HostAsset({ source: { type: "bytes", mediaType: "image/png", data: new Uint8Array([1, 2, 3]) } })
+  const metadataField = "native" in asset ? "native" : "providerMetadata"
+  Object.assign(asset, { [metadataField]: { openai: { marker: "media-metadata" } } })
+  const media = Message.make({ role: "user", content: [{ type: "media", media: asset }] })
   main.messages.push(media as unknown as Msg)
   main.system.push({ type: "text", text: "Extra primary instructions" })
   await harness.finish()
