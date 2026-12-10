@@ -40,14 +40,24 @@ export const forkRequest = (request: ModelContext): ModelContext => {
       content: message.content.map((part) => {
         if (part.type !== "media") return structuredClone(part)
         const AssetCtor = part.media.constructor as typeof Media.Asset
+        // Host versions expose either providerMetadata or native. Middleware is
+        // transient and may contain functions, so preserve it without cloning.
+        const asset = part.media as typeof part.media & {
+          native?: Record<string, Record<string, unknown>>
+          providerMetadata?: Record<string, Record<string, unknown>>
+          middleware?: unknown
+        }
+        const input = {
+          source: structuredClone(asset.source),
+          info: structuredClone(asset.info),
+          native: structuredClone(asset.native),
+          providerMetadata: structuredClone(asset.providerMetadata),
+          headers: structuredClone(asset.headers),
+          middleware: asset.middleware,
+        }
         return {
           ...structuredClone({ ...part, media: undefined }),
-          media: new AssetCtor({
-            source: structuredClone(part.media.source),
-            info: structuredClone(part.media.info),
-            providerMetadata: structuredClone(part.media.providerMetadata),
-            headers: structuredClone(part.media.headers),
-          }),
+          media: new AssetCtor(input as Media.Asset.Input),
         }
       }),
     } as typeof message

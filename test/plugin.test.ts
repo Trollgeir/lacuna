@@ -57,7 +57,7 @@ const setup = async (options: { archiveAt?: number; archiveMode?: unknown; archi
   const makeEvent = (messages = transcript(), sessionID = "s1"): HookEvent => ({
     sessionID, messages: messages.map((message) => {
       const copy = Message.make(message as Parameters<typeof Message.make>[0])
-      return message.metadata === undefined ? copy : Object.assign(copy, { metadata: message.metadata })
+      return (message.metadata === undefined ? copy : Object.assign(copy, { metadata: message.metadata })) as unknown as Msg
     }),
     system: [{ type: "text", text: "Main agent instructions" }],
     model: { providerID: "provider", id: "model" },
@@ -580,17 +580,19 @@ test("projection and archive forks preserve host prototypes, hook metadata and b
   class HostAsset extends Media.Asset {}
   const harness = await setup()
   t.after(harness.cleanup)
-  const incoming = transcript().map((message) => Message.make(message as Parameters<typeof Message.make>[0]))
+  const incoming = transcript().map((message) => Message.make(message as Parameters<typeof Message.make>[0]) as unknown as Msg)
   const metadata = incoming.map((_, index) => ({ hookState: { index, flags: ["kept"] } }))
   incoming.forEach((message, index) => Object.assign(message, { metadata: metadata[index] }))
   const main = await harness.hook("context", incoming)
   assert.deepEqual(main.messages.map((message) => message.constructor), incoming.map((message) => message.constructor))
   assert.deepEqual(main.messages.map((message) => (message as Message & { metadata?: unknown }).metadata), metadata)
-  const media = Message.make({ role: "user", providerMetadata: { openai: { itemID: "cached-item" } }, content: [
-    { type: "media", media: new HostAsset({ source: { type: "bytes", mediaType: "image/png", data: new Uint8Array([1, 2, 3]) } }) },
+  const media = Message.make({ role: "user", content: [
+    { type: "media", media: new HostAsset({
+      source: { type: "bytes", mediaType: "image/png", data: new Uint8Array([1, 2, 3]) },
+      providerMetadata: { openai: { marker: "media-metadata" } },
+    }) },
   ] })
-  assert.equal(media.role, "user")
-  main.messages.push(media)
+  main.messages.push(media as unknown as Msg)
   main.system.push({ type: "text", text: "Extra primary instructions" })
   await harness.finish()
   const fork = harness.requests[0]!
@@ -609,6 +611,8 @@ test("projection and archive forks preserve host prototypes, hook metadata and b
   assert.ok(clonedAsset.media instanceof HostAsset)
   assert.notEqual(clonedAsset.media, original.media)
   assert.equal(clonedAsset.media.inline()!.base64, original.media.inline()!.base64)
-  assert.deepEqual(fork.messages.at(-2)!.providerMetadata, media.providerMetadata)
+  // 2.4.6+ exposes native metadata instead of providerMetadata.
+  const copied = clonedAsset.media as unknown as { native?: unknown; providerMetadata?: unknown }
+  assert.deepEqual("native" in original.media ? copied.native : copied.providerMetadata, { openai: { marker: "media-metadata" } })
   harness.generation.resolve(output)
 })
