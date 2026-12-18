@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { setImmediate } from "node:timers/promises"
 import { test } from "node:test"
+import { AI, Media as PromiseMedia } from "@opencode/ai"
 import { Media, Message } from "@opencode/ai/effect"
 import plugin from "../src/opencode/server/plugin.ts"
 import type { Msg, SessionState } from "../src/core/types.ts"
@@ -612,5 +613,44 @@ test("projection and archive forks preserve host prototypes, hook metadata and b
   // 2.4.6+ exposes native metadata instead of providerMetadata.
   const copied = clonedAsset.media as unknown as { native?: unknown; providerMetadata?: unknown }
   assert.deepEqual("native" in original.media ? copied.native : copied.providerMetadata, { openai: { marker: "media-metadata" } })
+  harness.generation.resolve(output)
+})
+
+test("archive forks can download URL media with headers or middleware", async (t) => {
+  const requests: (string | null)[] = []
+  const client = AI.make({
+    fetch: async (input, init) => {
+      const authorization = new Request(input, init).headers.get("authorization")
+      requests.push(authorization)
+      return authorization === "Bearer test"
+        ? new Response(new Uint8Array([1, 2, 3]), { status: 200 })
+        : new Response("unauthorized", { status: 401 })
+    },
+  })
+  t.after(() => client.dispose())
+  const harness = await setup()
+  t.after(harness.cleanup)
+  const main = await harness.hook("context")
+  const assets = [
+    Media.url("https://example.test/headers.png", { mediaType: "image/png", headers: { authorization: "Bearer test" } }),
+    PromiseMedia.url("https://example.test/middleware.png", {
+      mediaType: "image/png",
+      middleware: (request, next) => {
+        request.headers.set("authorization", "Bearer test")
+        return next(request)
+      },
+    }),
+  ]
+  for (const asset of assets) main.messages.push(Message.make({ role: "user", content: [{ type: "media", media: asset }] }) as unknown as Msg)
+  await harness.finish()
+  const fork = harness.requests[0]!
+  const parts = fork.messages.slice(-3, -1).map((message) => message.content[0]!)
+  for (const part of parts) {
+    assert.equal(part.type, "media")
+    if (part.type !== "media") throw new Error("Expected a media part")
+    assert.ok(part.media instanceof Media.Asset)
+    assert.deepEqual([...await client.bytes(part.media)], [1, 2, 3])
+  }
+  assert.deepEqual(requests, ["Bearer test", "Bearer test"])
   harness.generation.resolve(output)
 })

@@ -47,9 +47,9 @@ lists the tiers in each model's `cost` metadata; if yours is lower, set `archive
 
 ## Install
 
-Requires OpenCode 2.2.0 or newer.
+Requires OpenCode 2.6.4 or newer.
 
-On OpenCode 2.3.1+, set `"compaction": { "background": false }` to prevent background compaction from canceling archive jobs.
+Set `"compaction": { "background": false }` to prevent background compaction from canceling archive jobs.
 
 Add the package to `plugins` in `opencode.json`. OpenCode installs it from npm on the next start:
 

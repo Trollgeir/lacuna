@@ -39,21 +39,22 @@ export const forkRequest = (request: ModelContext): ModelContext => {
       ...structuredClone({ ...message, content: [] }),
       content: message.content.map((part) => {
         if (part.type !== "media") return structuredClone(part)
+        // URL assets carry private download credentials and middleware. Reusing
+        // the host asset preserves them; its public source and metadata are readonly.
+        if (part.media.source.type === "url") {
+          return { ...structuredClone({ ...part, media: undefined }), media: part.media }
+        }
         const AssetCtor = part.media.constructor as typeof Media.Asset
-        // Host versions expose either providerMetadata or native. Middleware is
-        // transient and may contain functions, so preserve it without cloning.
+        // Host versions expose either providerMetadata or native.
         const asset = part.media as typeof part.media & {
           native?: Record<string, Record<string, unknown>>
           providerMetadata?: Record<string, Record<string, unknown>>
-          middleware?: unknown
         }
         const input = {
           source: structuredClone(asset.source),
           info: structuredClone(asset.info),
           native: structuredClone(asset.native),
           providerMetadata: structuredClone(asset.providerMetadata),
-          headers: structuredClone(asset.headers),
-          middleware: asset.middleware,
         }
         return {
           ...structuredClone({ ...part, media: undefined }),
