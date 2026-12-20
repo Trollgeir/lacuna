@@ -3,11 +3,12 @@ import { setImmediate } from "node:timers/promises"
 import { test } from "node:test"
 import { ArchiveJobs } from "../src/core/archive/jobs.ts"
 import { stageRanges, uncoveredSources } from "../src/core/archive/selection.ts"
-import { contextCharacters, projectContext } from "../src/core/projection.ts"
+import { contextSize, projectContext } from "../src/core/projection.ts"
 import { archive, assignRefs } from "../src/core/state.ts"
 import { emptyState, type Msg } from "../src/core/types.ts"
 import { groupUnits } from "../src/core/units.ts"
 import { Media } from "@opencode/ai/effect"
+import { candidates } from "../src/core/archive/candidates.ts"
 
 const model = "provider/model"
 const user = (id: string, text: string): Msg => ({ id, role: "user", content: [{ type: "text", text }] })
@@ -46,6 +47,69 @@ test("an unchanged image attachment does not invalidate a running archive", asyn
   jobs.cancel("test cleanup")
   generation.resolve("[]")
   await jobs.idle()
+})
+
+test("archives image attachments and screenshot tool results", async () => {
+  // PNG headers are sufficient for determining dimensions without decoding image pixels.
+  const png = Buffer.from("89504e470d0a1a0a0000000d494844520000040000000400", "hex")
+  const image = new Media.Asset({ source: { type: "bytes", mediaType: "image/png", data: png } })
+  const messages: Msg[] = [
+    { id: "u1", role: "user", content: [{ type: "media", media: image }] },
+    { id: "a1", role: "assistant", content: [{ type: "tool-call", id: "c1", name: "read", input: { path: "view.png" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "c1", name: "read", result: {
+      type: "content", value: [{ type: "text", text: "Screenshot." }, { type: "file", mime: "image/png", uri: `data:image/png;base64,${png.toString("base64")}` }],
+    } }] },
+    user("u2", "Continue"),
+  ]
+  const state = emptyState()
+  const units = groupUnits(messages, "openai/gpt-6.3-astra")
+  assignRefs(state, units)
+  assert.ok(units[0]!.tokens >= 1229)
+  assert.ok(units[1]!.tokens >= 1229, "tool images must count just like user images")
+  assert.ok(candidates(state, units).some((candidate) => candidate.start === "m2"))
+
+  const jobs = new ArchiveJobs()
+  const ranges = [
+    { start: "m1", end: "m1", summary: "Reference image of the character." },
+    { start: "m2", end: "m2", summary: "Screenshot of the current model." },
+  ]
+  const oversized = stageRanges(state, units, [], [{ ...ranges[0], summary: "Too long. ".repeat(1000) }])
+  assert.ok(oversized.errors.some(({ issue }) => issue.kind === "summary-size"))
+  let calls = 0
+  jobs.start(state, units, "openai/gpt-6.3-astra", async () => { calls++; return JSON.stringify(ranges) })
+  await jobs.idle()
+  assert.equal(calls, 1, "image savings count toward the archive reduction target")
+  const archived = jobs.apply(state, units, "openai/gpt-6.3-astra")!
+  assert.ok(archived, jobs.report())
+  assert.ok(projectContext(archived, units).tokens < projectContext(state, units).tokens)
+  assert.equal(projectContext(archived, units).messages.some((message) => message.role === "tool"), false)
+})
+
+test("remote media remains visible when it cannot be durably snapshotted", () => {
+  const state = emptyState()
+  const units = groupUnits([
+    { id: "u1", role: "user", content: [{ type: "media", media: new Media.Asset({
+      source: { type: "url", url: "https://example.test/image.png", mediaType: "image/png" },
+    }) }] },
+    { id: "a1", role: "assistant", content: [{ type: "tool-call", id: "c1", name: "read", input: {} }] },
+    { role: "tool", content: [{ type: "tool-result", id: "c1", name: "read", result: {
+      type: "content", value: [{ type: "file", mime: "image/png", uri: "https://example.test/screenshot.png" }],
+    } }] },
+    user("u2", "Continue"),
+  ], "openai/gpt-6.3-astra")
+  assignRefs(state, units)
+  const ranges = [
+    { start: "m1", end: "m1", summary: "Reference image." },
+    { start: "m2", end: "m2", summary: "Screenshot." },
+  ]
+  const result = stageRanges(state, units, [], ranges)
+  assert.deepEqual(result.ranges, [])
+  assert.equal(result.errors.filter(({ issue }) => issue.kind === "remote-media").length, 2)
+  assert.deepEqual(candidates(state, units), [])
+
+  // Old archives can still be refolded; no additional remote media is being hidden.
+  archive(state, units, [{ ...ranges[0]!, summary: "Existing reference summary. ".repeat(50) }])
+  assert.equal(stageRanges(state, units, [], [{ start: "b1", end: "b1", summary: "Reference." }]).ranges.length, 1)
 })
 
 test("idle includes superseded workers and rejects cancellation that does not stop them", async (t) => {
@@ -156,7 +220,7 @@ test("batches worker-selected summaries in order", async () => {
   assert.equal(candidate.blocks.b1!.end, "m2")
   assert.equal(candidate.blocks.b2!.start, "m3")
   assert.equal(candidate.blocks.b2!.topic, "conclusion")
-  assert.ok(contextCharacters(candidate, units) < contextCharacters(state, units))
+  assert.ok(contextSize(candidate, units) < contextSize(state, units))
   assert.ok(projectContext(candidate, units).tokens > projectContext(state, units).tokens, "size validation uses characters, not token estimates")
 })
 
@@ -187,7 +251,7 @@ test("generation failures and oversized summaries keep the originals", async () 
   const copy = structuredClone(state)
   archive(copy, units, [{ ...range, summary }])
   const selected = units.slice(0, 3)
-  const percentage = contextCharacters(copy, selected) / contextCharacters(state, selected) * 100
+  const percentage = contextSize(copy, selected) / contextSize(state, selected) * 100
   const validation = stageRanges(state, units, [], [{ ...range, summary }])
   assert.deepEqual(validation.errors, [{ entries: [0], issue: { kind: "summary-size", start: range.start, end: range.end, percentage } }])
   jobs.start(state, units, model, async () => output(summary))

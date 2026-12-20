@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import { Media, Message } from "@opencode/ai/effect"
+import { Schema } from "effect"
 import { stripEchoedTags, type MakeMessage } from "../../core/projection.ts"
 import type { Msg } from "../../core/types.ts"
 
@@ -20,6 +21,29 @@ export const makerFor = (incoming: readonly Msg[]): MakeMessage => {
       return withMetadata(copy, message.metadata)
     } catch {
       return message
+    }
+  }
+}
+
+/** Snapshots are JSON, so decode their media with the host message schema, not its constructor. */
+export const snapshotMakerFor = (incoming: readonly Msg[]): MakeMessage => {
+  const constructors = new Map(incoming.map((message) => [message.role, message.constructor]))
+  const decoders = new Map<Msg["role"], (value: unknown) => Msg>()
+  const make = makerFor(incoming)
+  return (message) => {
+    try {
+      let decode = decoders.get(message.role)
+      if (!decode) {
+        const ctor = constructors.get(message.role)
+        const schema = ctor && ctor !== Object ? ctor : Message
+        decode = Schema.decodeUnknownSync(Schema.toCodecJson(schema as unknown as Schema.Codec<Msg>))
+        decoders.set(message.role, decode)
+      }
+      return withMetadata(decode(message), message.metadata)
+    } catch (error) {
+      // A plain media object is not usable by the host; never silently restore one.
+      if (message.content.some((part) => part.type === "media")) throw error
+      return make(message)
     }
   }
 }

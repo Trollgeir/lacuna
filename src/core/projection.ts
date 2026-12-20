@@ -6,9 +6,11 @@ import { messagesText } from "./units.ts"
 
 const refTag = (ref: string, unit: Unit) => `<ref id="${ref}" kind="${unit.label}"/>`
 
-/** Count projected text, including archive wrappers and content that remains visible. */
-export const contextCharacters = (state: SessionState, units: readonly Unit[], hidden?: ReadonlySet<Unit>): number =>
-  messagesText(projectContext(state, units, undefined, hidden).messages).length
+/** Count projected text and estimated media in character-equivalent units. */
+export const contextSize = (state: SessionState, units: readonly Unit[], hidden?: ReadonlySet<Unit>): number => {
+  const projection = projectContext(state, units, undefined, hidden)
+  return messagesText(projection.messages).length + projection.mediaTokens * 4
+}
 
 const blockText = (block: Block) => {
   const topic = block.topic ? ` topic="${block.topic.replaceAll('"', "'")}"` : ""
@@ -44,6 +46,7 @@ interface ContextProjection {
   readonly messages: Msg[]
   readonly tokens: number
   readonly originalTokens: number
+  readonly mediaTokens: number
   /** Top-level blocks with no surviving members in this transcript. */
   readonly unresolved: readonly string[]
 }
@@ -111,6 +114,7 @@ export const projectContext = (state: SessionState, units: readonly Unit[], make
   const messages: Msg[] = []
   let tokens = 0
   let originalTokens = 0
+  let mediaTokens = 0
   // Tags for assistant replies without tool results ride on the next user-role message.
   let pending: string[] = []
   const takePending = () => {
@@ -134,6 +138,7 @@ export const projectContext = (state: SessionState, units: readonly Unit[], make
       if (unit.role === "system") {
         messages.push(...unit.messages)
         tokens += unit.tokens
+        mediaTokens += unit.mediaTokens
       }
       continue
     }
@@ -144,6 +149,7 @@ export const projectContext = (state: SessionState, units: readonly Unit[], make
     const tag = ref ? refTag(ref, unit) : ""
     originalTokens += unit.tokens
     tokens += unit.tokens
+    mediaTokens += unit.mediaTokens
     if (unit.role === "system") messages.push(...unit.messages)
     else if (unit.role === "user") {
       const prefix = takePending() + tag
@@ -160,5 +166,5 @@ export const projectContext = (state: SessionState, units: readonly Unit[], make
     }
   }
 
-  return { messages, tokens, originalTokens, unresolved }
+  return { messages, tokens, originalTokens, mediaTokens, unresolved }
 }

@@ -208,7 +208,14 @@ test("archiveModel uses a registered model and variant without changing the prim
   // This fits only with the explicit output budget, not the model's full 8k output allowance.
   delete harness.models[1]!.limit.input
   harness.models[1]!.limit.context = 8_010
-  const main = await harness.hook("context")
+  const bytes = Uint8Array.from(Buffer.concat([
+    Buffer.from("89504e470d0a1a0a0000000d494844520000040000000400", "hex"),
+    Buffer.alloc(300_000),
+  ]))
+  const image = new Media.Asset({ source: { type: "bytes", mediaType: "image/png", data: bytes } })
+  const messages = transcript()
+  messages[3] = { ...messages[3]!, content: [...messages[3]!.content, { type: "media", media: image }] }
+  const main = await harness.hook("context", messages)
   main.options.maxTokens = 12_000
   await harness.finish()
   const fork = harness.requests[0]!
@@ -223,11 +230,52 @@ test("archiveModel uses a registered model and variant without changing the prim
   harness.generation.resolve(output)
   await setImmediate()
   assert.deepEqual(harness.removed, ["child1"])
-  const next = await harness.hook("context")
+  const next = await harness.hook("context", messages)
   assert.match(JSON.stringify(next.messages), /<archived block/)
   assert.equal((await harness.readStats()).stats!.job!.status, "applied", "validity is tied to the primary model, not the archive model")
   assert.deepEqual(next.model, main.model)
   assert.deepEqual((await harness.hook("generate")).model, main.model, "unrelated generation stays on the primary model")
+})
+
+test("image originals survive archival and host compaction", async (t) => {
+  const harness = await setup({ archiveAt: 1_000_000 })
+  t.after(harness.cleanup)
+  const bytes = Buffer.from("89504e470d0a1a0a0000000d494844520000040000000400", "hex")
+  const image = new Media.Asset({ source: { type: "bytes", mediaType: "image/png", data: bytes } })
+  const uri = `data:image/png;base64,${bytes.toString("base64")}`
+  const messages: Msg[] = [
+    { id: "u1", role: "user", content: [{ type: "media", media: image }] },
+    { id: "a1", role: "assistant", content: [{ type: "tool-call", id: "c1", name: "read", input: {} }] },
+    { role: "tool", content: [{ type: "tool-result", id: "c1", name: "read", result: {
+      type: "content", value: [{ type: "file", mime: "image/png", uri }],
+    } }] },
+    { id: "u2", role: "user", content: [{ type: "text", text: "Continue" }] },
+  ]
+  const model = { providerID: "openai", id: "gpt-6.3-astra" }
+  await harness.hook("context", messages, "s1", model)
+  await harness.invoke("archive", {})
+  await setImmediate()
+  harness.generation.resolve(JSON.stringify([{ start: "m1", end: "m2", summary: "Reference image and screenshot." }]))
+  await setImmediate()
+  await harness.hook("context", messages, "s1", model)
+  await harness.hook("compaction", messages, "s1", model)
+  const after: Msg[] = [
+    { id: "cp", role: "user", content: [{ type: "text", text: "<conversation-checkpoint>summary</conversation-checkpoint>" }] },
+    { id: "u3", role: "user", content: [{ type: "text", text: "Next" }] },
+  ]
+  await harness.hook("context", after, "s1", model)
+  const astraSavings = (await harness.readStats()).stats!.archived
+  await harness.hook("context", after, "s1", { providerID: "other", id: "model" })
+  assert.ok((await harness.readStats()).stats!.archived < astraSavings, "detached images are re-estimated for the selected model")
+  await harness.hook("context", after, "s1", model)
+  assert.equal((await harness.readStats()).stats!.archived, astraSavings)
+  assert.match((await harness.invoke("restore", { block: "b1" })).content, /Restored b1/)
+  const restored = (await harness.hook("context", after, "s1", model)).messages
+  const attachment = restored.flatMap((message) => message.content).find((part) => part.type === "media")!.media
+  assert.ok(attachment instanceof Media.Asset, "restored media must remain usable by the host")
+  assert.equal(attachment.source.type, "bytes")
+  if (attachment.source.type === "bytes") assert.deepEqual(Buffer.from(attachment.source.data), bytes)
+  assert.ok(JSON.stringify(restored).includes(uri))
 })
 
 test("archiveModel options without a model inherit the primary model, variant and remaining settings", async (t) => {

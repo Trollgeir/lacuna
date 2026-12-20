@@ -23,6 +23,8 @@ export interface Unit {
   readonly role: "system" | "user" | "assistant"
   readonly messages: readonly Msg[]
   readonly tokens: number
+  /** Estimated image and other media tokens included in tokens. */
+  readonly mediaTokens: number
   readonly label: string
   readonly text: string
 }

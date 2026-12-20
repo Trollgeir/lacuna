@@ -4,6 +4,8 @@ import type { ArchiveFeedback } from "../../core/archive/selection.ts"
 import { ArchiveError } from "../../core/state.ts"
 import { forkRequest, modelKey, type ModelContext } from "./host.ts"
 import type { Options } from "./options.ts"
+import { groupUnits } from "../../core/units.ts"
+import type { Msg } from "../../core/types.ts"
 
 export const archiveExecution = async (
   ctx: Pick<Plugin.Context, "model" | "session">,
@@ -60,7 +62,10 @@ export const archiveExecution = async (
               throw new ArchiveError(`archiveModel variant ${model.variant} is not registered for ${model.providerID}/${model.id}.`)
             }
             const factor = await factorFor(`${model.providerID}/${model.id}`)
-            const estimate = Math.ceil(JSON.stringify({ system: captured.system, messages: captured.messages, tools: captured.tools, prompt }).length / 4 * factor)
+            const messages = groupUnits(captured.messages as unknown as Msg[], `${model.providerID}/${model.id}`)
+            const estimatedMessages = messages.reduce((sum, unit) => sum + unit.tokens, 0)
+            const other = Math.ceil(JSON.stringify({ system: captured.system, tools: captured.tools, prompt }).length / 4)
+            const estimate = Math.ceil((estimatedMessages + other) * factor)
             const output = config.options.maxTokens ?? (config.model ? undefined : request.options.maxTokens) ?? selected.limit.output
             if (output > selected.limit.output) {
               throw new ArchiveError(`archiveModel.options.maxTokens exceeds ${model.providerID}/${model.id}'s output limit of ${selected.limit.output}.`)

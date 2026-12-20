@@ -8,6 +8,8 @@ Choose consumed conversation ranges to summarize so the main agent can continue 
 Keep material still needed for the current work visible. Return an empty array if nothing should be archived.
 
 Keep relevant details, decisions, and unfinished work, including information from existing summaries.
+Preserve useful visual findings and keep reference images that are still needed for comparison.
+Leave remote media visible; it cannot be safely snapshotted for restoration.
 Omit repetition and material that no longer matters.
 Summaries should reduce the size of the ranges they replace while retaining relevant details.
 Each summary must be below 100% of its source size.

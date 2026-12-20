@@ -43,8 +43,8 @@ export const detachedRefs = (state: SessionState, units: readonly Unit[]): strin
 }
 
 /** Rebuilds a stored unit from its messages, under its original key so it keeps its ref. */
-export const unitFromSnapshot = (key: string, messages: readonly Msg[]): Unit | undefined => {
-  const units = groupUnits(messages)
+export const unitFromSnapshot = (key: string, messages: readonly Msg[], model?: string): Unit | undefined => {
+  const units = groupUnits(messages, model)
   return units.length === 1 ? { ...units[0]!, key } : undefined
 }
 
