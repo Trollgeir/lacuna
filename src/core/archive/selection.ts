@@ -1,6 +1,7 @@
-import { contextCharacters } from "../projection.ts"
+import { contextSize } from "../projection.ts"
 import { hiddenCatalogs, pruneCatalogs } from "../catalog.ts"
-import { archive, inspectRange, type RangeInput } from "../state.ts"
+import { activeSpans, archive, inspectRange, type RangeInput } from "../state.ts"
+import { hasRemoteMedia } from "../media.ts"
 import type { SessionState, Unit } from "../types.ts"
 import { entryErrors } from "./output.ts"
 import { candidateSuggestions } from "./prompt.ts"
@@ -13,6 +14,7 @@ export const TARGET_REDUCTION = 0.2
 export const stageRanges = (state: SessionState, units: readonly Unit[], staged: readonly RangeInput[], entries: readonly unknown[]) => {
   const errors: ValidationError[] = []
   const hidden = hiddenCatalogs(state, units)
+  const archived = new Set(activeSpans(state, units).flatMap((span) => span.indexes))
   const candidates = entries.flatMap((entry, index) => {
     const raw = entry && typeof entry === "object" && !Array.isArray(entry) ? entry as Record<string, unknown> : {}
     const issues = entryErrors(entry)
@@ -27,8 +29,11 @@ export const stageRanges = (state: SessionState, units: readonly Unit[], staged:
       copy.nextBlock += staged.length + index
       archive(copy, units, [range])
       const selected = units.slice(bounds.from, bounds.to + 1)
-      const source = contextCharacters(state, selected, hidden)
-      const replacement = contextCharacters(copy, selected, hidden)
+      const remote = selected.some((unit, offset) => unit.key && unit.role !== "system" &&
+        !archived.has(bounds.from! + offset) && unit.messages.some((message) => hasRemoteMedia(message.content)))
+      if (remote) issues.push({ kind: "remote-media", start: range.start, end: range.end })
+      const source = contextSize(state, selected, hidden)
+      const replacement = contextSize(copy, selected, hidden)
       if (!source) issues.push({ kind: "empty-source", start: range.start, end: range.end })
       else if (replacement >= source) {
         issues.push({ kind: "summary-size", start: range.start, end: range.end, percentage: replacement / source * 100 })
@@ -65,8 +70,8 @@ export const archivePlan = (state: SessionState, units: readonly Unit[], ranges:
     archive(projected, units, ranges)
     pruneCatalogs(projected, units)
   }
-  const before = contextCharacters(state, units)
-  const after = contextCharacters(projected, units)
+  const before = contextSize(state, units)
+  const after = contextSize(projected, units)
   return { ranges, projected, before, after, reduction: before ? (before - after) / before : 0 }
 }
 

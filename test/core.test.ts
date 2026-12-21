@@ -57,6 +57,36 @@ test("groups tool results with their assistant call and assigns stable refs", ()
   assert.equal(state.refs["a1"], "m2")
 })
 
+test("estimates image sizes without counting encoded data as text", () => {
+  const png = Buffer.from("89504e470d0a1a0a0000000d494844520000080000000800", "hex")
+  const uri = `data:image/png;base64,${Buffer.concat([png, Buffer.alloc(100_000)]).toString("base64")}`
+  const screenshot: Msg[] = [
+    { id: "a", role: "assistant", content: [{ type: "tool-call", id: "c", name: "read", input: {} }] },
+    { role: "tool", content: [{ type: "tool-result", id: "c", name: "read", result: {
+      type: "content", value: [{ type: "file", mime: "image/png", uri }],
+    } }] },
+  ]
+  const astra = groupUnits(screenshot, "openai/gpt-6.3-astra")[0]!
+  assert.equal(astra.mediaTokens, 4916)
+  assert.ok(astra.tokens < 5_000, "base64 bytes are not text tokens")
+  assert.doesNotMatch(astra.text, /base64/)
+  const raw = structuredClone(screenshot)
+  const result = raw[1]!.content[0]!.result as { value: { uri: string }[] }
+  result.value[0]!.uri = uri.slice(uri.indexOf(",") + 1)
+  assert.equal(groupUnits(raw, "openai/gpt-6.3-astra")[0]!.mediaTokens, 4916)
+  assert.ok(groupUnits(raw, "openai/gpt-6.3-astra")[0]!.tokens < 5_000, "raw base64 is not text either")
+  assert.equal(groupUnits(screenshot, "provider/unknown")[0]!.mediaTokens, 1_000)
+  const broken = groupUnits([{ id: "u", role: "user", content: [{ type: "media", media: {
+    source: { type: "url", url: "https://example.test/image.png", mediaType: "image/png" },
+  } }] }], "openai/gpt-6.3-astra")[0]!
+  assert.equal(broken.mediaTokens, 1_000, "remote or unrecognised image sizes use the fallback without fetching")
+  const image = { source: { type: "bytes", mediaType: "image/png", data: png } }
+  const high = groupUnits([{ id: "u", role: "user", content: [{ type: "media", media: image, providerMetadata: { openai: { detail: "high" } } }] }], "openai/gpt-6.3-astra")[0]!
+  assert.equal(high.mediaTokens, 3_000)
+  const low = groupUnits([{ id: "u", role: "user", content: [{ type: "media", media: image, providerMetadata: { openai: { detail: "low" } } }] }], "openai/gpt-6.3-astra")[0]!
+  assert.equal(low.mediaTokens, 308)
+})
+
 test("archive replaces a range into a summary and keeps tool pairs intact", () => {
   const { state, units } = setup()
   const [result] = archive(state, units, [{ start: "m1", end: "m3", summary: "Config port is 8080.", topic: "config" }])

@@ -1,4 +1,5 @@
 import { activeSpans, protectedIndexes, refsOf } from "../state.ts"
+import { hasRemoteMedia } from "../media.ts"
 import type { SessionState, Unit } from "../types.ts"
 
 const MIN_CANDIDATE_TOKENS = 1_000
@@ -18,6 +19,7 @@ export const candidates = (state: SessionState, units: readonly Unit[], limit = 
     ...protectedIndexes(units).map((index) => ({ from: index, to: index })),
     // System messages survive archive ranges, so they cannot contribute savings.
     ...units.flatMap((unit, index) => unit.key && unit.role !== "system" ? [] : [{ from: index, to: index }]),
+    ...units.flatMap((unit, index) => unit.messages.some((message) => hasRemoteMedia(message.content)) ? [{ from: index, to: index }] : []),
   ].sort((a, b) => a.from - b.from)
   const runs: (Candidate & { from: number })[] = []
   let from = 0

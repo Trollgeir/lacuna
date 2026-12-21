@@ -1,6 +1,5 @@
 import type { Msg, Part, Unit } from "./types.ts"
-
-const MEDIA_TOKENS = 1_000
+import { mediaTokens } from "./media.ts"
 
 const estimateTokens = (chars: number) => Math.ceil(chars / 4)
 
@@ -17,7 +16,11 @@ const toolResultText = (result: unknown): string => {
   if (!result || typeof result !== "object") return stringify(result)
   const { type, value } = result as { type?: string; value?: unknown }
   if (type === "content" && Array.isArray(value)) {
-    return value.map((item) => (item?.type === "text" ? String(item.text) : `[file ${item?.name ?? item?.uri ?? ""}]`)).join("\n")
+    return value.map((item) => {
+      if (item?.type === "text") return String(item.text)
+      const uri = typeof item?.uri === "string" && item.uri.includes("://") ? item.uri : ""
+      return `[file ${item?.name ?? uri}]`
+    }).join("\n")
   }
   return stringify(value)
 }
@@ -38,7 +41,12 @@ const partText = (part: Part): string => {
   }
 }
 
-const partTokens = (part: Part) => (part.type === "media" ? MEDIA_TOKENS : estimateTokens(partText(part).length))
+const partMediaTokens = (part: Part, model?: string) => {
+  if (part.type === "media") return mediaTokens(part, model)
+  const result = part.result as { type?: string; value?: unknown } | undefined
+  return part.type === "tool-result" && result?.type === "content" && Array.isArray(result.value)
+    ? result.value.reduce((sum, item) => sum + mediaTokens(item, model), 0) : 0
+}
 
 /** Provider-independent text representation, shared by size checks and unit previews. */
 export const messagesText = (messages: readonly Msg[]): string => messages
@@ -47,7 +55,8 @@ export const messagesText = (messages: readonly Msg[]): string => messages
   .filter(Boolean)
   .join("\n")
 
-const messageTokens = (message: Msg) => message.content.reduce((sum, part) => sum + partTokens(part), 4)
+const messageTextTokens = (message: Msg) => message.content.reduce((sum, part) =>
+  sum + (part.type === "media" ? 0 : estimateTokens(partText(part).length)), 4)
 
 const unitKey = (message: Msg) => {
   if (message.id) return message.id
@@ -69,16 +78,20 @@ const labelFor = (role: Unit["role"], messages: readonly Msg[]) => {
   return tools.length ? `tools:${tools.join(",")}` : "assistant"
 }
 
-const makeUnit = (key: string | undefined, role: Unit["role"], messages: Msg[]): Unit => ({
-  key,
-  role,
-  messages,
-  tokens: messages.reduce((sum, message) => sum + messageTokens(message), 0),
-  label: labelFor(role, messages),
-  text: messagesText(messages),
-})
+const makeUnit = (key: string | undefined, role: Unit["role"], messages: Msg[], model?: string): Unit => {
+  const media = messages.reduce((sum, message) => sum + message.content.reduce((n, part) => n + partMediaTokens(part, model), 0), 0)
+  return {
+    key,
+    role,
+    messages,
+    tokens: media + messages.reduce((sum, message) => sum + messageTextTokens(message), 0),
+    mediaTokens: media,
+    label: labelFor(role, messages),
+    text: messagesText(messages),
+  }
+}
 
-export const groupUnits = (messages: readonly Msg[]): Unit[] => {
+export const groupUnits = (messages: readonly Msg[], model?: string): Unit[] => {
   const groups: { key?: string; role: Unit["role"]; messages: Msg[] }[] = []
   messages.forEach((message) => {
     const last = groups.at(-1)
@@ -89,5 +102,5 @@ export const groupUnits = (messages: readonly Msg[]): Unit[] => {
     const role = message.role === "tool" ? "user" : message.role
     groups.push({ key: unitKey(message), role, messages: [message] })
   })
-  return groups.map((group) => makeUnit(group.key, group.role, group.messages))
+  return groups.map((group) => makeUnit(group.key, group.role, group.messages, model))
 }

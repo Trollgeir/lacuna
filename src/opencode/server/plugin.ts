@@ -11,7 +11,7 @@ import { ArchiveJobs } from "../../core/archive/jobs.ts"
 import { ArchiveTrigger, archiveThreshold } from "../../core/archive/trigger.ts"
 import { Lacuna, type Stats } from "../rpc.ts"
 import { registerTools } from "./tools.ts"
-import { makerFor, modelKey, stripAll, type ModelContext } from "./host.ts"
+import { makerFor, modelKey, snapshotMakerFor, stripAll, type ModelContext } from "./host.ts"
 import { readOptions } from "./options.ts"
 import { archiveExecution } from "./archive.ts"
 import { inheritFork } from "./fork.ts"
@@ -47,7 +47,7 @@ interface SessionRuntime {
   view?: Live
   job?: ArchiveJobs
   trigger: ArchiveTrigger
-  snapshots: Map<string, Unit>
+  snapshots: Map<string, { model: string; unit: Unit }>
   // Anchors are per model: a sample from one model cannot measure another's tokenizer or overhead.
   measured: Map<string, Measured>
   pending: Pending[]
@@ -321,35 +321,40 @@ export default Plugin.define({
       markSnapshotted(state, missing.map(({ ref }) => ref))
       return true
     }
-    const detachedUnits = async (sessionID: string, state: SessionState, units: readonly Unit[], make: MakeMessage) => {
+    const detachedUnits = async (sessionID: string, state: SessionState, units: readonly Unit[], decode: MakeMessage, model: string) => {
       const refs = detachedRefs(state, units)
       if (!refs.length) return []
       const cache = sessionFor(sessionID).snapshots
       const loaded = await Promise.all(
         refs.map(async (ref) => {
           const cached = cache.get(ref)
-          if (cached) return cached
+          if (cached?.model === model) return cached.unit
+          if (cached) {
+            const unit = unitFromSnapshot(cached.unit.key!, cached.unit.messages, model)
+            if (unit) cache.set(ref, { model, unit })
+            return unit
+          }
           const stored = (await ctx.storage.get(snapshotKey(sessionID, ref))) as { key?: string; messages?: Msg[] } | undefined
           if (!stored?.key || !Array.isArray(stored.messages)) return undefined
-          const unit = unitFromSnapshot(stored.key, stored.messages.map(make))
-          if (unit) cache.set(ref, unit)
+          const unit = unitFromSnapshot(stored.key, stored.messages.map(decode), model)
+          if (unit) cache.set(ref, { model, unit })
           return unit
         }),
       )
       return loaded.filter((unit): unit is Unit => Boolean(unit))
     }
     /** The host transcript as units, with archived units that compaction removed put back in front. */
-    const prepareUnits = async (sessionID: string, incoming: readonly Msg[], state: SessionState) => {
+    const prepareUnits = async (sessionID: string, incoming: readonly Msg[], state: SessionState, model: string) => {
       const make = makerFor(incoming)
-      const current = groupUnits(stripAll(incoming, make))
+      const current = groupUnits(stripAll(incoming, make), model)
       assignRefs(state, current)
-      const units = [...(await detachedUnits(sessionID, state, current, make)), ...current]
+      const units = [...(await detachedUnits(sessionID, state, current, snapshotMakerFor(incoming), model)), ...current]
       return { make, current, units }
     }
-    const prepare = async (sessionID: string, incoming: readonly Msg[]) => {
+    const prepare = async (sessionID: string, incoming: readonly Msg[], model: string) => {
       const state = await load(sessionID)
       const before = state.nextRef
-      const { make, current, units } = await prepareUnits(sessionID, incoming, state)
+      const { make, current, units } = await prepareUnits(sessionID, incoming, state, model)
       const stored = await storeSnapshots(sessionID, state, units)
       if (stored || state.nextRef !== before) await save(sessionID, state)
       return { make, state, current, units }
@@ -361,7 +366,7 @@ export default Plugin.define({
         const incoming = event.messages as unknown as Msg[]
         if (!incoming.length) return
         const state = structuredClone(await load(event.sessionID))
-        const { make, units } = await prepareUnits(event.sessionID, incoming, state)
+        const { make, units } = await prepareUnits(event.sessionID, incoming, state, `${event.model.providerID}/${event.model.id}`)
         event.system.push({ type: "text", text: GUIDANCE } as (typeof event.system)[number])
         event.messages = projectContext(state, units, make).messages as unknown as typeof event.messages
       })
@@ -370,7 +375,7 @@ export default Plugin.define({
     await ctx.session.hook("compaction", (event) => withArchiveIdle(event.sessionID, async () => {
       const incoming = event.messages as unknown as Msg[]
       if (!incoming.length) return
-      const { make, state, current, units } = await prepare(event.sessionID, incoming)
+      const { make, state, current, units } = await prepare(event.sessionID, incoming, `${event.model.providerID}/${event.model.id}`)
       const kept = prepareCompaction(state, units, current)
       await save(event.sessionID, state)
       const messages = kept.length ? kept : [make({ role: "user", content: [{ type: "text", text: "Everything before this point is archived." }] })]
@@ -380,10 +385,10 @@ export default Plugin.define({
     await ctx.session.hook("context", (event) => withArchiveIdle(event.sessionID, async () => {
       const incoming = event.messages as unknown as Msg[]
       if (!incoming.length) return
-      const prepared = await prepare(event.sessionID, incoming)
+      const model = `${event.model.providerID}/${event.model.id}`
+      const prepared = await prepare(event.sessionID, incoming, model)
       const { make, units } = prepared
       let state = prepared.state
-      const model = `${event.model.providerID}/${event.model.id}`
       const session = sessionFor(event.sessionID)
       const job = session.job
       const candidate = job?.apply(state, units, modelKey(event.model))

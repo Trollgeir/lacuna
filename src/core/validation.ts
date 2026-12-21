@@ -6,6 +6,7 @@ export type ValidationIssue =
   | { kind: "protected-message"; start: string; end: string; ref: string }
   | { kind: "partial-block"; start: string; end: string; block: string; blockStart: string; blockEnd: string }
   | { kind: "empty-source"; start: string; end: string }
+  | { kind: "remote-media"; start: string; end: string }
   | { kind: "summary-size"; start: string; end: string; percentage: number }
   | { kind: "staged-overlap" | "overlap" }
 
@@ -29,6 +30,7 @@ export const formatIssue = (issue: ValidationIssue): string => {
     case "protected-message": return `Range ${issue.start}–${issue.end} includes ${issue.ref}, the latest user message, which must stay visible.`
     case "partial-block": return `Range ${issue.start}–${issue.end} partially overlaps block ${issue.block} (${issue.blockStart}–${issue.blockEnd}). Widen the range to include the whole block, or start/end at ${issue.block}.`
     case "empty-source": return `Range ${issue.start}–${issue.end} has no visible text to reduce. Omit this range.`
+    case "remote-media": return `Range ${issue.start}–${issue.end} contains remote media that cannot be safely snapshotted. Leave it visible.`
     case "summary-size": return `Range ${issue.start}–${issue.end}: summary size is ${issue.percentage.toFixed(1)}% of the source; it must be below 100%. Shorten the summary or omit this range.`
     case "staged-overlap": return "Overlaps an already accepted range. Do not resubmit accepted ranges."
     case "overlap": return "Overlap. Replace both with non-overlapping ranges."
